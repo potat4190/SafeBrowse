@@ -89,17 +89,34 @@ class SafeVpnService : VpnService() {
          * they fail closed (and fast) instead of slipping past the blocklist.
          * Our own upstream socket is protected, so it still reaches them
          * directly.
+         *
+         * IPv6 traffic is no longer blocked wholesale (see [buildVpnInterface]),
+         * so a resolver missing here is reachable unfiltered over IPv6 just as
+         * over IPv4. Keep the two families in step, and include each provider's
+         * alternate addresses (DNS64, unfiltered and family variants), which
+         * apps hard-code as readily as the main ones.
          */
         private val PUBLIC_RESOLVERS = listOf(
-            "1.1.1.1", "1.0.0.1",                 // Cloudflare
-            "8.8.8.8", "8.8.4.4",                 // Google
-            "9.9.9.9", "149.112.112.112",         // Quad9
-            "208.67.222.222", "208.67.220.220",   // OpenDNS
-            "94.140.14.14", "94.140.15.15",       // AdGuard
+            // Cloudflare: main, malware-blocking, family
+            "1.1.1.1", "1.0.0.1", "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3",
             "2606:4700:4700::1111", "2606:4700:4700::1001",
+            "2606:4700:4700::1112", "2606:4700:4700::1002",
+            "2606:4700:4700::1113", "2606:4700:4700::1003",
+            "2606:4700:4700::64", "2606:4700:4700::6400",           // DNS64
+            // Google, including DNS64
+            "8.8.8.8", "8.8.4.4",
             "2001:4860:4860::8888", "2001:4860:4860::8844",
-            "2620:fe::fe", "2620:fe::9",
+            "2001:4860:4860::6464", "2001:4860:4860::64",
+            // Quad9: main, unfiltered, ECS
+            "9.9.9.9", "149.112.112.112", "9.9.9.10", "149.112.112.10",
+            "9.9.9.11", "149.112.112.11",
+            "2620:fe::fe", "2620:fe::9", "2620:fe::10", "2620:fe::fe:10",
+            "2620:fe::11", "2620:fe::fe:11",
+            // OpenDNS
+            "208.67.222.222", "208.67.220.220",
             "2620:119:35::35", "2620:119:53::53",
+            // AdGuard
+            "94.140.14.14", "94.140.15.15",
             "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"
         )
 

@@ -128,13 +128,22 @@ object PacketUtils {
      * often several seconds, before trying anything else. Refusing it makes
      * it give up at once: TCP gets a reset, UDP an ICMP port unreachable.
      * It still fails closed; nothing gets past the filter.
+     *
+     * UDP to port 53 is never refused, even when it could not be read as a
+     * query (a fragment, a bad length): we do serve that port, and "port
+     * unreachable" would tell the app its only DNS server is gone.
      */
     fun buildRejection(packet: ByteArray, length: Int): ByteArray? {
         val buf = ByteBuffer.wrap(packet, 0, length)
         val ip = parseIp(buf, length) ?: return null
         return when (ip.protocol) {
             PROTOCOL_TCP -> buildTcpReset(buf, ip)
-            PROTOCOL_UDP -> buildPortUnreachable(packet, ip)
+            PROTOCOL_UDP -> {
+                val udp = ip.headerLength
+                if (udp + 4 > ip.totalLength) return null
+                if (buf.getShort(udp + 2).toInt() and 0xFFFF == PORT_DNS) return null
+                buildPortUnreachable(packet, ip)
+            }
             else -> null   // ICMP and the rest: nothing waits on a reply to those
         }
     }
