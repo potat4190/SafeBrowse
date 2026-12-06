@@ -120,6 +120,30 @@ class SafeVpnService : VpnService() {
             "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"
         )
 
+        /**
+         * Calling apps kept out of the tunnel entirely.
+         *
+         * While the VPN is up it is every app's default network, so these
+         * apps take its address (10.0.0.2) as their own and open their call
+         * relay connections from it. Only DNS is routed into the tunnel, so
+         * those packets leave over Wi-Fi or mobile data with a source address
+         * the network has never heard of, get no reply, and the call fails
+         * with "not connected" while chat (which uses the real address) works.
+         * Seen on WhatsApp: TCP to its relays on port 3478 stuck in SYN_SENT
+         * from 10.0.0.2. Excluded apps use the real network directly, so
+         * their own lookups skip the blocklist; links they open go to the
+         * browser, which is still filtered.
+         */
+        private val EXCLUDED_APPS = listOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b",        // WhatsApp Business
+            "com.facebook.orca",       // Messenger
+            "com.viber.voip",
+            "com.discord",
+            "com.microsoft.teams",
+            "com.Slack"
+        )
+
         const val ACTION_START = "com.safebrowse.vpn.START"
         const val ACTION_STOP = "com.safebrowse.vpn.STOP"
 
@@ -374,6 +398,8 @@ class SafeVpnService : VpnService() {
             .setConfigureIntent(configure)
         PUBLIC_RESOLVERS.forEach { builder.addRoute(it, if (':' in it) 128 else 32) }
         builder.allowFamily(OsConstants.AF_INET6)
+        // Throws for a package that isn't installed; skip those.
+        EXCLUDED_APPS.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
         return builder.establish()
     }
 
