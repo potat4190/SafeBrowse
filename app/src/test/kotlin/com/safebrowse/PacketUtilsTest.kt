@@ -248,4 +248,15 @@ class PacketUtilsTest {
         assertEquals(1, r6[40].toInt()); assertEquals(4, r6[41].toInt())
         assertEquals(0xFFFF, transportSum(r6))
     }
+
+    @Test fun `udp to port 53 is never refused, even when it is not a readable query`() {
+        // First fragment (MF set): not extracted, but must not get port unreachable.
+        val fragment = ipv4Udp(dnsQuery(), flagsFrag = 0x2000)
+        assertNull(extract(fragment))
+        assertNull(PacketUtils.buildRejection(fragment, fragment.size))
+
+        val v6 = ipv6(17, udp(ByteArray(0)))                          // empty payload
+        assertNull(extract(v6))
+        assertNull(PacketUtils.buildRejection(v6, v6.size))
+    }
 }

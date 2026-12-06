@@ -8,6 +8,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -65,7 +66,7 @@ class DnsForwarder(
      * 0 while the configured resolver is in use. Otherwise the network's own
      * resolvers go first, and this is when the configured one is next probed.
      */
-    @Volatile private var fallbackUntil = 0L
+    private val fallbackUntil = AtomicLong(0L)
     private val probing = AtomicBoolean(false)
 
     private val cache = DnsCache(clock)
@@ -83,38 +84,50 @@ class DnsForwarder(
         val network = networkDns().filter {
             it.address != configured.address || it.port != configured.port
         }
-        val onFallback = fallbackUntil != 0L && network.isNotEmpty()
-        if (onFallback && clock() >= fallbackUntil) probeConfigured(rawQuery)
+        val until = fallbackUntil.get()
+        val onFallback = until != 0L && network.isNotEmpty()
+        if (onFallback && clock() >= until) probeConfigured(rawQuery, until)
         val order = if (onFallback) network + configured else listOf(configured) + network
 
         for (upstream in order) {
             val answer = query(upstream, rawQuery) ?: continue
             if (upstream === configured) {
-                fallbackUntil = 0L
+                fallbackUntil.set(0L)
             } else if (!onFallback) {
                 Log.w(TAG, "Configured resolver unreachable; using the network's resolver")
-                fallbackUntil = clock() + FALLBACK_HOLD_MS
+                fallbackUntil.set(clock() + FALLBACK_HOLD_MS)
             }
             return answer
         }
         return null
     }
 
-    /** Off the request path, at most one at a time; switches back if it answers. */
-    private fun probeConfigured(rawQuery: ByteArray) {
+    /**
+     * Off the request path, at most one at a time; switches back if it answers.
+     * [seen] is the hold it was started under. A failed probe only extends
+     * that hold: if a lookup meanwhile got through to the configured resolver
+     * (and reset it to 0), the probe's timeout must not undo that.
+     */
+    private fun probeConfigured(rawQuery: ByteArray, seen: Long) {
         if (!probing.compareAndSet(false, true)) return
         val probe = rawQuery.copyOf()
-        thread(isDaemon = true, name = "dns-probe") {
-            try {
-                if (query(configured, probe) != null) {
-                    Log.i(TAG, "Configured resolver reachable again")
-                    fallbackUntil = 0L
-                } else {
-                    fallbackUntil = clock() + FALLBACK_HOLD_MS
+        try {
+            thread(isDaemon = true, name = "dns-probe") {
+                try {
+                    if (query(configured, probe) != null) {
+                        Log.i(TAG, "Configured resolver reachable again")
+                        fallbackUntil.set(0L)
+                    } else {
+                        fallbackUntil.compareAndSet(seen, clock() + FALLBACK_HOLD_MS)
+                    }
+                } finally {
+                    probing.set(false)
                 }
-            } finally {
-                probing.set(false)
             }
+        } catch (e: Throwable) {
+            // No thread, no probe: clear the flag so the next lookup can retry.
+            probing.set(false)
+            Log.w(TAG, "Could not start the resolver probe: ${e.message}")
         }
     }
 

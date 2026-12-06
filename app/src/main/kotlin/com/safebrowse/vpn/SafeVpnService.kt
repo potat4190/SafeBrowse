@@ -89,18 +89,59 @@ class SafeVpnService : VpnService() {
          * they fail closed (and fast) instead of slipping past the blocklist.
          * Our own upstream socket is protected, so it still reaches them
          * directly.
+         *
+         * IPv6 traffic is no longer blocked wholesale (see [buildVpnInterface]),
+         * so a resolver missing here is reachable unfiltered over IPv6 just as
+         * over IPv4. Keep the two families in step, and include each provider's
+         * alternate addresses (DNS64, unfiltered and family variants), which
+         * apps hard-code as readily as the main ones.
          */
         private val PUBLIC_RESOLVERS = listOf(
-            "1.1.1.1", "1.0.0.1",                 // Cloudflare
-            "8.8.8.8", "8.8.4.4",                 // Google
-            "9.9.9.9", "149.112.112.112",         // Quad9
-            "208.67.222.222", "208.67.220.220",   // OpenDNS
-            "94.140.14.14", "94.140.15.15",       // AdGuard
+            // Cloudflare: main, malware-blocking, family
+            "1.1.1.1", "1.0.0.1", "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3",
             "2606:4700:4700::1111", "2606:4700:4700::1001",
+            "2606:4700:4700::1112", "2606:4700:4700::1002",
+            "2606:4700:4700::1113", "2606:4700:4700::1003",
+            "2606:4700:4700::64", "2606:4700:4700::6400",           // DNS64
+            // Google, including DNS64
+            "8.8.8.8", "8.8.4.4",
             "2001:4860:4860::8888", "2001:4860:4860::8844",
-            "2620:fe::fe", "2620:fe::9",
+            "2001:4860:4860::6464", "2001:4860:4860::64",
+            // Quad9: main, unfiltered, ECS
+            "9.9.9.9", "149.112.112.112", "9.9.9.10", "149.112.112.10",
+            "9.9.9.11", "149.112.112.11",
+            "2620:fe::fe", "2620:fe::9", "2620:fe::10", "2620:fe::fe:10",
+            "2620:fe::11", "2620:fe::fe:11",
+            // OpenDNS
+            "208.67.222.222", "208.67.220.220",
             "2620:119:35::35", "2620:119:53::53",
+            // AdGuard
+            "94.140.14.14", "94.140.15.15",
             "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"
+        )
+
+        /**
+         * Calling apps kept out of the tunnel entirely.
+         *
+         * While the VPN is up it is every app's default network, so these
+         * apps take its address (10.0.0.2) as their own and open their call
+         * relay connections from it. Only DNS is routed into the tunnel, so
+         * those packets leave over Wi-Fi or mobile data with a source address
+         * the network has never heard of, get no reply, and the call fails
+         * with "not connected" while chat (which uses the real address) works.
+         * Seen on WhatsApp: TCP to its relays on port 3478 stuck in SYN_SENT
+         * from 10.0.0.2. Excluded apps use the real network directly, so
+         * their own lookups skip the blocklist; links they open go to the
+         * browser, which is still filtered.
+         */
+        private val EXCLUDED_APPS = listOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b",        // WhatsApp Business
+            "com.facebook.orca",       // Messenger
+            "com.viber.voip",
+            "com.discord",
+            "com.microsoft.teams",
+            "com.Slack"
         )
 
         const val ACTION_START = "com.safebrowse.vpn.START"
@@ -357,6 +398,8 @@ class SafeVpnService : VpnService() {
             .setConfigureIntent(configure)
         PUBLIC_RESOLVERS.forEach { builder.addRoute(it, if (':' in it) 128 else 32) }
         builder.allowFamily(OsConstants.AF_INET6)
+        // Throws for a package that isn't installed; skip those.
+        EXCLUDED_APPS.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
         return builder.establish()
     }
 
